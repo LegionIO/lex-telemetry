@@ -24,7 +24,7 @@ RSpec.describe Legion::Extensions::Telemetry::Parsers::ClaudeCode do
             'input' => { 'file_path' => '/path/to/file.rb' } }
         ],
         'usage'   => { 'input_tokens' => 100, 'output_tokens' => 50,
-                       'cache_read_input_tokens'    => 200, 'cache_creation_input_tokens' => 0 }
+                       'cache_read_input_tokens' => 200, 'cache_creation_input_tokens' => 0 }
       },
       'timestamp' => '2026-03-15T10:00:05Z' }.to_json
   end
@@ -46,7 +46,7 @@ RSpec.describe Legion::Extensions::Telemetry::Parsers::ClaudeCode do
         'role'    => 'assistant',
         'content' => [{ 'type' => 'text', 'text' => 'Here is the answer.' }],
         'usage'   => { 'input_tokens' => 300, 'output_tokens' => 150,
-                       'cache_read_input_tokens'    => 500, 'cache_creation_input_tokens' => 100 }
+                       'cache_read_input_tokens' => 500, 'cache_creation_input_tokens' => 100 }
       },
       'timestamp' => '2026-03-15T10:00:10Z' }.to_json
   end

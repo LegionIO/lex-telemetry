@@ -26,7 +26,7 @@ module Legion
 
             stats
           rescue StandardError => e
-            log.warn("telemetry transport collection failed (#{e.class})")
+            report_collection_failure(subsystem: :transport, exception: e)
             nil
           end
 
@@ -42,7 +42,7 @@ module Legion
 
             stats
           rescue StandardError => e
-            log.warn("telemetry cache collection failed (#{e.class})")
+            report_collection_failure(subsystem: :cache, exception: e)
             nil
           end
 
@@ -58,12 +58,12 @@ module Legion
             stats[:pool_size] = pool.size if pool.respond_to?(:size)
             stats
           rescue StandardError => e
-            log.warn("telemetry data collection failed (#{e.class})")
+            report_collection_failure(subsystem: :data, exception: e)
             nil
           end
 
           def collect_llm
-            return nil unless defined?(Legion::Data)
+            return nil unless defined?(Legion::Extensions::Llm::Ledger::Runners::UsageReporter)
             return nil unless Legion::Extensions::Llm::Ledger::Runners::UsageReporter.respond_to?(:summary)
             return nil unless defined?(Legion::Data::Models::LLM::MessageInferenceMetric)
             return nil unless Legion::Data.respond_to?(:connected?) && Legion::Data.connected?
@@ -86,7 +86,7 @@ module Legion
               avg_latency_ms:      row[:avg_latency_ms]
             }.compact
           rescue StandardError => e
-            log.warn("telemetry llm collection failed (#{e.class})")
+            report_collection_failure(subsystem: :llm, exception: e)
             nil
           end
 
@@ -102,7 +102,7 @@ module Legion
 
             stats
           rescue StandardError => e
-            log.warn("telemetry extensions collection failed (#{e.class})")
+            report_collection_failure(subsystem: :extensions, exception: e)
             nil
           end
 
@@ -118,8 +118,14 @@ module Legion
             stats[:tick_mode] = stats[:tick_mode].to_s if stats.key?(:tick_mode)
             stats
           rescue StandardError => e
-            log.warn("telemetry gaia collection failed (#{e.class})")
+            report_collection_failure(subsystem: :gaia, exception: e)
             nil
+          end
+
+          def report_collection_failure(subsystem:, exception:)
+            sanitized = StandardError.new("telemetry #{subsystem} collection failed (#{exception.class})")
+            sanitized.set_backtrace(exception.backtrace)
+            handle_exception(sanitized, level: :warn, handled: true, operation: "telemetry.collect_#{subsystem}")
           end
         end
       end

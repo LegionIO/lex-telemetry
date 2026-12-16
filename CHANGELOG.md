@@ -5,8 +5,8 @@
 ### Fixed
 - collect Data connection pool size, optional LLM ledger aggregates, and GAIA tick status from their current owner APIs
 - log handled subsystem collection failures without including exception payloads
-- document truthful system metric scope and unavailable optional subsystems
-
+- use structured logging helper with sanitized exception messages and original backtraces
+- cover real ledger aggregates and GAIA status with disposable owner state
 
 ### Added
 - `StatsReporter` actor (Every 60s): periodically calls `system_stats` to collect and ship aggregate subsystem metrics

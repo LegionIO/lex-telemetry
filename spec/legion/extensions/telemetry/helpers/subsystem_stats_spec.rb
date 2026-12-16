@@ -2,7 +2,40 @@
 
 require 'spec_helper'
 require 'sequel'
+require 'legion/data'
+model_bootstrap_database = Sequel.sqlite
+Sequel::Model.db = model_bootstrap_database
+model_bootstrap_database.create_table(:llm_message_inference_requests) do
+  primary_key :id
+  String :operation
+  DateTime :inserted_at
+end
+model_bootstrap_database.create_table(:llm_message_inference_responses) do
+  primary_key :id
+  foreign_key :message_inference_request_id, :llm_message_inference_requests
+  String :provider_instance
+  DateTime :inserted_at
+end
+model_bootstrap_database.create_table(:llm_message_inference_metrics) do
+  primary_key :id
+  foreign_key :message_inference_request_id, :llm_message_inference_requests
+  foreign_key :message_inference_response_id, :llm_message_inference_responses
+  Integer :input_tokens
+  Integer :output_tokens
+  Integer :total_tokens
+  Float :cost_usd
+  Integer :latency_ms
+  DateTime :inserted_at
+end
+Legion::Data::Connection.sequel = model_bootstrap_database
+require 'legion/data/models/llm/message_inference_request'
+require 'legion/data/models/llm/message_inference_response'
+require 'legion/data/models/llm/message_inference_metric'
+require 'legion/extensions/llm/ledger/runners/usage_reporter'
+require 'legion/gaia'
 require 'legion/extensions/telemetry/helpers/subsystem_stats'
+
+at_exit { model_bootstrap_database.disconnect }
 
 RSpec.describe Legion::Extensions::Telemetry::Helpers::SubsystemStats do
   let(:collector) { described_class }
@@ -47,59 +80,108 @@ RSpec.describe Legion::Extensions::Telemetry::Helpers::SubsystemStats do
       end
     end
 
-    it 'reports the live Sequel connection pool size' do
+    it 'reports changing live Sequel pool size and disconnects the disposable database' do
       database = Sequel.sqlite(max_connections: 2)
       allow(Legion::Data).to receive(:connected?).and_return(true)
       allow(Legion::Data).to receive(:connection).and_return(database)
+      database.disconnect
 
-      expect(collector.collect_data).to include(connected: true, pool_size: database.pool.size)
+      idle = collector.collect_data
+      database.synchronize do
+        active = collector.collect_data
+        expect(active[:pool_size]).to be > idle[:pool_size]
+      end
+    ensure
+      database&.disconnect
     end
 
-    it 'logs and omits the subsystem when the connection fails' do
+    it 'reports sanitized structured failures through the logging helper' do
       allow(Legion::Data).to receive(:connection).and_raise(StandardError, 'password=secret')
-      warnings = []
-      allow(collector.log).to receive(:warn) { |message| warnings << message }
+      failures = []
+      allow(collector).to receive(:handle_exception) { |exception, **options| failures << [exception, options] }
 
       expect(collector.collect_data).to be_nil
-      expect(warnings.first).to match(/StandardError/)
-      expect(warnings.first).not_to include('password=secret')
+      expect(failures.first.first.message).to eq('telemetry data collection failed (StandardError)')
+      expect(failures.first.first.message).not_to include('password=secret')
+      expect(failures.first.last).to include(level: :warn, handled: true, operation: 'telemetry.collect_data')
     end
   end
 
   describe '.collect_llm' do
-    it 'returns the recent aggregate from the optional ledger owner' do
-      reporter = Module.new
-      stub_const('Legion::Extensions::Llm::Ledger::Runners::UsageReporter', reporter)
-      allow(reporter).to receive(:summary).and_return(
-        [{ request_count: 2, total_input_tokens: 30, total_output_tokens: 12,
-           grand_total_tokens: 42, total_cost_usd: 0.25, avg_latency_ms: 125 }]
-      )
+    it 'reports changing recent ledger aggregates and excludes old records' do
+      database = Sequel.sqlite
+      models = [
+        Legion::Data::Models::LLM::MessageInferenceRequest,
+        Legion::Data::Models::LLM::MessageInferenceResponse,
+        Legion::Data::Models::LLM::MessageInferenceMetric
+      ]
+      previous_connection = Legion::Data::Connection.sequel
+      database.create_table(:llm_message_inference_requests) do
+        primary_key :id
+        String :operation
+        DateTime :inserted_at
+      end
+      database.create_table(:llm_message_inference_responses) do
+        primary_key :id
+        foreign_key :message_inference_request_id, :llm_message_inference_requests
+        String :provider_instance
+        DateTime :inserted_at
+      end
+      database.create_table(:llm_message_inference_metrics) do
+        primary_key :id
+        foreign_key :message_inference_request_id, :llm_message_inference_requests
+        foreign_key :message_inference_response_id, :llm_message_inference_responses
+        Integer :input_tokens
+        Integer :output_tokens
+        Integer :total_tokens
+        Float :cost_usd
+        Integer :latency_ms
+        DateTime :inserted_at
+      end
+      Legion::Data::Connection.sequel = database
+      previous_datasets = models.to_h { |model| [model, model.dataset] }
+      models.each { |model| model.dataset = database[model.table_name] }
       allow(Legion::Data).to receive(:connected?).and_return(true)
-      stub_const('Legion::Data::Models::LLM::MessageInferenceMetric', Class.new)
+      failures = []
+      allow(collector).to receive(:handle_exception) { |exception, **options| failures << [exception, options] }
 
-      expect(collector.collect_llm).to include(
-        source: :llm_ledger, scope: :shared_ledger, record_count: 2,
+      insert_metric = lambda do |recorded_at:, input_tokens:, output_tokens:, total_tokens:, cost_usd:|
+        request_id = database[:llm_message_inference_requests].insert(operation: 'chat', inserted_at: recorded_at)
+        response_id = database[:llm_message_inference_responses].insert(
+          message_inference_request_id: request_id, provider_instance: 'local', inserted_at: recorded_at
+        )
+        database[:llm_message_inference_metrics].insert(
+          message_inference_request_id: request_id, message_inference_response_id: response_id,
+          input_tokens: input_tokens, output_tokens: output_tokens, total_tokens: total_tokens,
+          cost_usd: cost_usd, latency_ms: 125, inserted_at: recorded_at
+        )
+      end
+
+      now = Time.now.utc
+      insert_metric.call(recorded_at: now - 7200, input_tokens: 900, output_tokens: 900, total_tokens: 1800, cost_usd: 9.0)
+      insert_metric.call(recorded_at: now - 900, input_tokens: 30, output_tokens: 12, total_tokens: 42, cost_usd: 0.25)
+
+      first = collector.collect_llm
+      expect(failures).to be_empty
+      expect(first).to include(
+        source: :llm_ledger, scope: :shared_ledger, record_count: 1,
         total_input_tokens: 30, total_output_tokens: 12, total_tokens: 42
       )
+
+      insert_metric.call(recorded_at: Time.now.utc - 600, input_tokens: 20, output_tokens: 8, total_tokens: 28, cost_usd: 0.15)
+      second = collector.collect_llm
+      expect(second).to include(record_count: 2, total_input_tokens: 50, total_output_tokens: 20, total_tokens: 70)
+    ensure
+      models&.each { |model| model.dataset = previous_datasets[model] }
+      Legion::Data::Connection.sequel = previous_connection
+      database&.disconnect
     end
 
-    it 'returns nil when the optional ledger is unavailable' do
+    it 'quietly returns nil when the optional ledger owner is unavailable' do
       hide_const('Legion::Extensions::Llm::Ledger::Runners::UsageReporter')
-      expect(collector.collect_llm).to be_nil
-    end
-
-    it 'logs handled ledger failures without the exception payload' do
-      reporter = Module.new
-      stub_const('Legion::Extensions::Llm::Ledger::Runners::UsageReporter', reporter)
-      allow(reporter).to receive(:summary).and_raise(StandardError, 'api_key=secret')
-      allow(Legion::Data).to receive(:connected?).and_return(true)
-      stub_const('Legion::Data::Models::LLM::MessageInferenceMetric', Class.new)
-      warnings = []
-      allow(collector.log).to receive(:warn) { |message| warnings << message }
+      expect(collector).not_to receive(:handle_exception)
 
       expect(collector.collect_llm).to be_nil
-      expect(warnings.first).to match(/StandardError/)
-      expect(warnings.first).not_to include('api_key=secret')
     end
   end
 
@@ -120,14 +202,28 @@ RSpec.describe Legion::Extensions::Telemetry::Helpers::SubsystemStats do
       end
     end
 
-    it 'reports the owner status tick mode, not a phase' do
-      gaia = Module.new
-      gaia.define_singleton_method(:status) do
-        { started: true, tick_count: 7, tick_mode: :active, active_phase: :invented }
-      end
-      stub_const('Legion::Gaia', gaia)
+    it 'reports the real Gaia status tick mode, not a phase' do
+      registry = Legion::Gaia::Registry.instance
+      tick_host = Struct.new(:last_tick_result).new({ mode: :active })
+      allow(registry).to receive(:tick_host).and_return(tick_host)
+      original = {
+        started:       Legion::Gaia.instance_variable_get(:@started),
+        mode:          Legion::Gaia.instance_variable_get(:@mode),
+        tick_count:    Legion::Gaia.instance_variable_get(:@tick_count),
+        started_at:    Legion::Gaia.instance_variable_get(:@started_at),
+        registry:      Legion::Gaia.instance_variable_get(:@registry),
+        router_bridge: Legion::Gaia.instance_variable_get(:@router_bridge)
+      }
+      Legion::Gaia.instance_variable_set(:@started, true)
+      Legion::Gaia.instance_variable_set(:@mode, :router)
+      Legion::Gaia.instance_variable_set(:@tick_count, 7)
+      Legion::Gaia.instance_variable_set(:@started_at, Time.now.utc)
+      Legion::Gaia.instance_variable_set(:@registry, registry)
+      Legion::Gaia.instance_variable_set(:@router_bridge, nil)
 
       expect(collector.collect_gaia).to eq(started: true, tick_count: 7, tick_mode: 'active')
+    ensure
+      original&.each { |name, value| Legion::Gaia.instance_variable_set(:"@#{name}", value) }
     end
   end
 end
