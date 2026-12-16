@@ -1,6 +1,12 @@
 # Changelog
 
-## [0.1.8] - 2026-03-31
+## [0.1.9] - 2026-12-16
+
+### Fixed
+- collect Data connection pool size, optional LLM ledger aggregates, and GAIA tick status from their current owner APIs
+- log handled subsystem collection failures without including exception payloads
+- document truthful system metric scope and unavailable optional subsystems
+
 
 ### Added
 - `StatsReporter` actor (Every 60s): periodically calls `system_stats` to collect and ship aggregate subsystem metrics
