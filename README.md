@@ -13,6 +13,16 @@ telemetry to AMQP for central consumption.
 - **AMQP Publishing**: Telemetry events to `telemetry.sessions` exchange
 - **Collector**: Auto-discovers session files in `~/.claude/projects/`
 
+## System Metrics
+
+`StatsReporter` publishes current subsystem measurements every 60 seconds through
+`system_stats`. Data reports `Legion::Data.connection.pool.size` when connected.
+If `lex-llm-ledger` is loaded and its data connection is available, LLM reports
+the shared ledger's request and token aggregates for the preceding hour; it does
+not report catalog capacity or lifetime totals. GAIA reports its owner status
+`tick_count` and `tick_mode`; `tick_mode` is an operational tick state, not a
+phase. An unavailable optional subsystem is omitted rather than reported as zero.
+
 ## CLI
 
 ```bash

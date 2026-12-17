@@ -17,18 +17,18 @@ module Legion
             @replication_lag_samples ||= Concurrent::Hash.new
           end
 
-          def record_cross_region(from_region:, to_region:, **_opts)
+          def record_cross_region(from_region:, to_region:, **)
             key = "#{from_region}->#{to_region}"
             cross_region_counters[key].increment
             { success: true, key: key, count: cross_region_counters[key].value }
           end
 
-          def record_replication_lag(region:, lag_seconds:, **_opts)
+          def record_replication_lag(region:, lag_seconds:, **)
             replication_lag_samples[region] = { lag_seconds: lag_seconds, recorded_at: Time.now.to_i }
             { success: true, region: region, lag_seconds: lag_seconds }
           end
 
-          def region_stats(**_opts)
+          def region_stats(**)
             {
               success:         true,
               cross_region:    cross_region_counters.transform_values(&:value),
@@ -49,7 +49,7 @@ module Legion
             @parsers ||= [Parsers::ClaudeCode.new]
           end
 
-          def ingest_session(file_path:, scrub_level: :standard, **_opts)
+          def ingest_session(file_path:, scrub_level: :standard, **)
             parser = parsers.find { |p| p.can_parse?(file_path) }
             return { success: false, error: 'no parser found' } unless parser
 
@@ -68,7 +68,7 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def session_stats(session_id:, **_opts)
+          def session_stats(session_id:, **)
             events = event_store.events_for(session_id: session_id)
             return { success: false, error: 'session not found' } if events.empty?
 
@@ -76,12 +76,12 @@ module Legion
             { success: true, stats: stats }
           end
 
-          def aggregate_stats(**_opts)
+          def aggregate_stats(**)
             stats = Helpers::Stats.aggregate_stats(store: event_store)
             { success: true, stats: stats }
           end
 
-          def telemetry_status(**_opts)
+          def telemetry_status(**)
             {
               success:       true,
               buffer_size:   event_store.events.length,
@@ -91,7 +91,7 @@ module Legion
             }
           end
 
-          def publish_pending(**_opts)
+          def publish_pending(**)
             if privacy_mode?
               count = event_store.pending.length
               Legion::Logging.info "lex-telemetry: privacy mode active, suppressing #{count} pending events (local logging only)" # rubocop:disable Legion/HelperMigration/DirectLogging
@@ -122,7 +122,7 @@ module Legion
             @high_water_mark ||= Helpers::HighWaterMark.new
           end
 
-          def collect(**_opts)
+          def collect(**)
             files_processed = 0
             events_ingested = 0
 
@@ -159,7 +159,7 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def region_metrics(**_opts)
+          def region_metrics(**)
             region_info = if defined?(Legion::Region)
                             {
                               current:  Legion::Region.current,
@@ -202,7 +202,7 @@ module Legion
             end
           end
 
-          def system_stats(**_opts)
+          def system_stats(**)
             stats = {
               transport:  Helpers::SubsystemStats.collect_transport,
               cache:      Helpers::SubsystemStats.collect_cache,
